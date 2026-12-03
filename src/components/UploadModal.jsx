@@ -5,6 +5,38 @@ import { clean } from '../utils';
 
 const fmtLength = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
+// Capture one frame from the video file as a JPEG File.
+function captureThumbnail(file) {
+  return new Promise((resolve, reject) => {
+    const el = document.createElement('video');
+    el.preload = 'metadata';
+    el.muted = true;
+    el.playsInline = true;
+    const url = URL.createObjectURL(file);
+    el.src = url;
+
+    el.onloadedmetadata = () => {
+      // Jump to 10% into the video (at least 0.1s) so it isn't a black first frame.
+      el.currentTime = Math.max(0.1, el.duration * 0.1);
+    };
+
+    el.onseeked = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 640;
+      canvas.height = Math.round((el.videoHeight / el.videoWidth) * 640) || 360;
+      canvas.getContext('2d').drawImage(el, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      canvas.toBlob(
+        (blob) => (blob ? resolve(new File([blob], 'thumb.jpg', { type: 'image/jpeg' })) : reject()),
+        'image/jpeg',
+        0.85
+      );
+    };
+
+    el.onerror = () => { URL.revokeObjectURL(url); reject(); };
+  });
+}
+
 export default function UploadModal({ onClose }) {
   const navigate = useNavigate();
   const [form, setForm] = useState({ name: '', category: '', tags: '', description: '' });
@@ -16,12 +48,17 @@ export default function UploadModal({ onClose }) {
 
   const set = (k) => (e) => setForm({ ...form, [k]: clean(e.target.value) });
 
-  // Read the real duration from the chosen video file.
-  const pickVideo = (e) => {
+  const [preview, setPreview] = useState('');
+
+  const pickVideo = async (e) => {
     const file = e.target.files[0];
     setVideo(file || null);
     setLength('');
+    setThumb(null);
+    setPreview('');
     if (!file) return;
+
+    // Read the real duration.
     const el = document.createElement('video');
     el.preload = 'metadata';
     el.onloadedmetadata = () => {
@@ -29,6 +66,15 @@ export default function UploadModal({ onClose }) {
       URL.revokeObjectURL(el.src);
     };
     el.src = URL.createObjectURL(file);
+
+    // Generate the thumbnail automatically.
+    try {
+      const img = await captureThumbnail(file);
+      setThumb(img);
+      setPreview(URL.createObjectURL(img));
+    } catch {
+      setError('Could not create a thumbnail automatically. Please choose one.');
+    }
   };
 
   const submit = async (e) => {
@@ -72,8 +118,18 @@ export default function UploadModal({ onClose }) {
           <input type="file" accept="video/mp4,video/webm,video/quicktime" onChange={pickVideo} />
         </label>
         {length && <div className="muted">Length: {length}</div>}
-        <label className="file">Thumbnail
-          <input type="file" accept="image/*" onChange={(e) => setThumb(e.target.files[0] || null)} />
+        {preview && <img src={preview} alt="Thumbnail preview" className="thumb-preview" />}
+        <label className="file">Thumbnail {preview ? '(auto-generated, or choose your own)' : ''}
+          <input
+            type="file"
+            accept="image/*"
+            onChange={(e) => {
+              const f = e.target.files[0];
+              if (!f) return;
+              setThumb(f);
+              setPreview(URL.createObjectURL(f));
+            }}
+          />
         </label>
         <button type="submit" className="btn" disabled={busy}>
           {busy ? 'Uploading...' : 'Upload'}
